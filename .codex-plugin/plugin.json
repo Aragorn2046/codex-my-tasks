@@ -1,0 +1,16 @@
+{
+  "name": "codex-my-tasks",
+  "version": "0.1.0",
+  "description": "A Codex CLI task sidebar with pending questions, numbered choices and plan progress.",
+  "author": {
+    "name": "Aragorn2046"
+  },
+  "homepage": "https://github.com/Aragorn2046/codex-my-tasks",
+  "license": "MIT",
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Codex My Tasks",
+    "shortDescription": "A Codex CLI task sidebar with pending questions, numbered choices and plan progress.",
+    "category": "Productivity"
+  }
+}
