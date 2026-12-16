@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from codex_my_tasks.cli import inspect_args, main
 from codex_my_tasks.session import Reader, Tasks, title_pin
-from codex_my_tasks.ui import Keys, cell_width, task_lines, wrap
+from codex_my_tasks.ui import Keys, Mouse, cell_width, task_lines, wrap
 
 
 THREAD = "018cc251-f400-7000-8000-000000000001"
@@ -109,6 +109,7 @@ class ReaderTests(unittest.TestCase):
         with path.open("a") as output:
             output.write(entry[:-1])
         self.assertEqual(self.reader.snapshot(THREAD)[1]["tasks"], [])
+        self.assertEqual(self.reader.snapshot(THREAD, for_draft=True), ("", {}))
         with path.open("a") as output:
             output.write("\n")
         thread, data = self.reader.snapshot(THREAD)
@@ -174,11 +175,22 @@ class InterfaceTests(unittest.TestCase):
         binary, argv, _ = native.call_args.args
         self.assertEqual(argv, [binary, *requested])
 
+    def test_interactive_resume_keeps_exact_arguments_and_status_override(self):
+        requested = ["resume", THREAD, "-c", 'tui.status_line=["model-with-reasoning"]']
+        with patch("codex_my_tasks.cli.shutil.which", return_value="codex"), patch(
+            "codex_my_tasks.cli.sys.stdin.isatty", return_value=True,
+        ), patch("codex_my_tasks.cli.sys.stdout.isatty", return_value=True), patch(
+            "codex_my_tasks.cli.sys.stderr.isatty", return_value=True,
+        ), patch("codex_my_tasks.cli.launch", return_value=0) as launch:
+            self.assertEqual(main(requested), 0)
+        command = launch.call_args.args[0]
+        self.assertEqual(command[1:], ["-c", 'tui.terminal_title=["session-id"]', *requested])
+
     def test_scrolling_and_fragmented_paste(self):
         keys = Keys()
         self.assertEqual(keys.feed(b"j\x1b[", 1), ["down"])
         self.assertEqual(keys.feed(b"Ak", 1.01), ["up", "up"])
-        self.assertEqual(keys.feed(b"\x1b[200~j\x1b[20", 2), [])
+        self.assertEqual(keys.feed(b"\x1b[200~j\x1b[20", 2), [Mouse("cancel", 0, 0)])
         self.assertEqual(keys.feed(b"1~k", 2.01), ["up"])
         self.assertEqual(keys.feed(b"\x1b", 3), [])
         self.assertEqual(keys.feed(b"", 3.1), ["escape"])

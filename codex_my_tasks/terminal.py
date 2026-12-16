@@ -30,12 +30,12 @@ class Tmux:
         self.env.pop("TMUX", None)
         self.env.pop("TMUX_PANE", None)
 
-    def call(self, *args, start=False):
+    def call(self, *args, start=False, payload=None):
         command = self.command if start else [*self.command, "-N"]
         return subprocess.check_output(
             [*command, *args], stderr=subprocess.DEVNULL, env=self.env,
-            encoding="utf-8", errors="replace", timeout=3,
-        ).removesuffix("\n")
+            input=payload, timeout=3,
+        ).decode("utf-8", "replace").removesuffix("\n")
 
     def get(self, target, template):
         try:
@@ -60,8 +60,9 @@ class Tmux:
     def pane_title(self, pane):
         return self.get(pane, "#{pane_title}") if PANE_ID.fullmatch(pane) else ""
 
-    def focus_main(self):
-        if main := self.main_pane():
+    def focus_main(self, expected=None):
+        main = self.main_pane()
+        if main and (expected is None or expected == main):
             try:
                 self.call("select-pane", "-t", main)
             except (OSError, subprocess.SubprocessError):
@@ -110,7 +111,7 @@ def _configure(tmux, size):
         "--", *tmux.worker("pane"), start=True,
     )
     for name, value in {
-        "status": "off", "prefix": "None", "prefix2": "None",
+        "status": "off", "prefix": "None", "prefix2": "None", "mouse": "on",
         "default-shell": "/bin/sh", "@cmt_main": main, "@cmt_side": "", "@cmt_hidden": "0",
     }.items():
         tmux.set(name, value)

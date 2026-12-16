@@ -8,7 +8,9 @@ import termios
 import time
 import tty
 import unicodedata as ud
+from typing import NamedTuple
 
+from .draft import stage
 from .session import Reader, _text
 
 
@@ -115,16 +117,43 @@ KEYS = {
 INPUT_CSI = re.compile(rb"\x1b[\[O][0-?]*[ -/]*[@-~]")
 
 
+MOUSE = re.compile(rb"\x1b\[<([0-9]{1,3});([1-9][0-9]{0,5});([1-9][0-9]{0,5})([Mm])\Z")
+CSI_END = re.compile(rb"[@-~]")
+OSC_END = re.compile(rb"\x1b\\|\x07")
+CONTROL_END = re.compile(rb"\x1b\\")
+
+
+class Mouse(NamedTuple):
+    kind: str
+    x: int
+    y: int
+
+
 class Keys:
     def __init__(self):
         self.pending = b""
-        self.deadline = 0
+        self.deadline = None
         self.pasting = False
+        self.control_end = None
+        self.discard_csi = False
 
     def feed(self, data, now):
         self.pending += data
         result = []
         while self.pending:
+            if self.control_end:
+                end = self.control_end.search(self.pending)
+                if end is None:
+                    self.pending = self.pending[-1:]
+                    break
+                self.pending = self.pending[end.end():]
+                self.control_end = None
+                continue
+            if self.discard_csi:
+                end = CSI_END.search(self.pending)
+                self.pending = self.pending[end.end():] if end else b""
+                self.discard_csi = end is None
+                continue
             if self.pasting:
                 end = self.pending.find(b"\x1b[201~")
                 if end == -1:
@@ -133,20 +162,54 @@ class Keys:
                 self.pending = self.pending[end + 6:]
                 self.pasting = False
                 continue
+            if self.pending[0] == 0x9B:
+                self.pending = self.pending[1:]
+                self.discard_csi = True
+                result.append(Mouse("cancel", 0, 0))
+                continue
             if self.pending[0] != 27:
                 token, self.pending = self.pending[:1], self.pending[1:]
+            elif self.pending[1:2] in (b"]", b"P", b"^", b"_", b"X"):
+                self.control_end = OSC_END if self.pending[1:2] == b"]" else CONTROL_END
+                self.pending = self.pending[2:]
+                result.append(Mouse("cancel", 0, 0))
+                continue
+            elif self.pending.startswith(b"\x1b[M"):
+                if len(self.pending) < 6:
+                    break
+                self.pending = self.pending[6:]
+                result.append(Mouse("cancel", 0, 0))
+                continue
             elif match := INPUT_CSI.match(self.pending):
                 token = match[0]
                 self.pending = self.pending[len(token):]
                 if token == b"\x1b[200~":
                     self.pasting = True
-            elif len(self.pending) == 1 or self.pending[1:2] in (b"[", b"O"):
-                if data:
+                    result.append(Mouse("cancel", 0, 0))
+                elif mouse := MOUSE.fullmatch(token):
+                    button, x, y = map(int, mouse.groups()[:3])
+                    release = mouse[4] == b"m"
+                    if button == 0:
+                        result.append(Mouse("release" if release else "press", x, y))
+                    elif button in (64, 65) and not release:
+                        result.append(Mouse("wheelup" if button == 64 else "wheeldown", x, y))
+                    else:
+                        result.append(Mouse("cancel", 0, 0))
+                elif token.startswith(b"\x1b[<"):
+                    result.append(Mouse("cancel", 0, 0))
+            elif self.pending[1:2] in (b"[", b"O"):
+                self.deadline = None
+                if len(self.pending) > 128:
+                    self.pending = b""
+                    self.discard_csi = True
+                    result.append(Mouse("cancel", 0, 0))
+                break
+            elif len(self.pending) == 1:
+                if data or self.deadline is None:
                     self.deadline = now + .045
                 if now < self.deadline:
                     break
-                if self.pending == b"\x1b":
-                    result.append("escape")
+                result.append("escape")
                 self.pending = b""
                 break
             else:
@@ -154,6 +217,8 @@ class Keys:
                 continue
             if token in KEYS:
                 result.append(KEYS[token])
+        if self.pending != b"\x1b" or self.pasting or self.control_end:
+            self.deadline = None
         return result
 
 
@@ -161,69 +226,102 @@ class Screen:
     def __init__(self):
         self.previous = []
         self.size = None
-        self.accent = ""
 
     def draw(self, lines, width, height):
         output = []
         if self.size != (width, height):
+            output.append("\x1b[2J")
             self.previous = []
             self.size = (width, height)
         fitted = (lines + [""] * height)[:height]
         for index, line in enumerate(fitted):
             if index >= len(self.previous) or line != self.previous[index]:
                 output.append(f"\x1b[{index + 1};1H\x1b[2K{line}")
-                if index == 0:
-                    self.accent = ""
         self.previous = fitted
         return "".join(output)
 
-    def animate(self, phase):
-        width, _ = self.size
-        if width < 3:
-            return ""
-        start = 10 if width >= 10 else 3
-        length = min(3, width - start + 1) if start == 10 else 1
-        shades = (_BORDER_SHADES[(phase + pixel * 2) % len(_BORDER_SHADES)] for pixel in range(length))
-        accent = f"\x1b[1;{start}H" + "".join(f"\x1b[48;5;{shade}m " for shade in shades) + "\x1b[0m"
-        if accent == self.accent:
-            return ""
-        self.accent = accent
-        return accent
+
+class Action(NamedTuple):
+    index: int
+    task: dict
+    kind: str
+    option: int | None = None
 
 
-_MOTION_INTERVAL = 0.125
-_BORDER_SHADES = (23, 23, 24, 24, 30, 31, 30, 24, 24, 23)
+class Row(NamedTuple):
+    text: str
+    hits: tuple = ()
 
 
-def task_lines(data, width):
-    """Use the same line layout for live sessions and the offline demo."""
+def task_rows(data, width):
     lines = []
     for status, heading in (("open", "Pending"), ("done", "Done")):
-        group = [task for task in data.get("tasks", ()) if task["status"] == status]
+        group = [(index, task) for index, task in enumerate(data.get("tasks", ()))
+                 if task["status"] == status]
         if not group:
             continue
-        lines.append(clip(f"{heading} ({len(group)})", width))
-        for task in group:
-            lines.extend(wrap(" " + _text(task["title"]), width))
+        lines.append(Row(clip(f"{heading} ({len(group)})", width)))
+        for index, task in group:
+            interactive = status == "open" and not data.get("review") and task.get("draft")
+            lines.extend(Row(line) for line in wrap(" " + _text(task["title"]), width))
             if task["detail"]:
-                lines.extend(wrap(" " + _text(task["detail"]), width))
-            for index, (label, description) in enumerate(task["choices"], 1):
-                prefix = f"  {index}. "
+                lines.extend(Row(line) for line in wrap(" " + _text(task["detail"]), width))
+            for option, (label, description) in enumerate(task["choices"]):
+                prefix = f"  {option + 1}. "
                 text = _text(label)
                 if description:
                     text += " — " + _text(description)
-                choice = wrap(text, max(1, width - len(prefix)))
-                lines.append(clip(prefix + choice[0], width))
-                lines.extend(clip(" " * len(prefix) + line, width) for line in choice[1:])
-            lines.append("")
+                target = Action(index, task, "choose", option) if interactive else None
+                for part in wrap(text, max(1, width - len(prefix))):
+                    line = clip(prefix + part, width)
+                    hit = ((len(prefix) - len(prefix.lstrip()) + 1, cell_width(line), target),) if target else ()
+                    lines.append(Row(line, hit))
+                    prefix = " " * len(prefix)
+            if interactive:
+                buttons = (("[Reply]", "answer"), ("[Done]", "done"), ("[Reject]", "reject"))
+                text, hits = " ", []
+                for label, action in buttons:
+                    if len(text) + len(label) > width and hits:
+                        lines.append(Row(text.rstrip(), tuple(hits)))
+                        text, hits = " ", []
+                    if len(text) + len(label) <= width:
+                        hits.append((len(text) + 1, len(text) + len(label), Action(index, task, action)))
+                        text += label + " "
+                if hits:
+                    lines.append(Row(text.rstrip(), tuple(hits)))
+            elif status == "open":
+                lines.extend(Row(line) for line in wrap(" Esc · Reply in native Codex", width))
+            lines.append(Row(""))
     if plan := data.get("plan"):
-        lines.append(clip("Plan checklist", width))
+        lines.append(Row(clip("Plan checklist", width)))
         for row in plan:
             mark = {"completed": "[x]", "in_progress": "[~]", "pending": "[ ]"}[row["status"]]
             steps = wrap(_text(row["step"]), max(1, width - 4))
-            lines.append(clip(mark + " " + steps[0], width))
-            lines.extend(clip("    " + step, width) for step in steps[1:])
-    return lines or wrap("No tasks or plan yet.", width)
+            lines.append(Row(clip(mark + " " + steps[0], width)))
+            lines.extend(Row(clip("    " + step, width)) for step in steps[1:])
+    return lines or [Row(line) for line in wrap("No tasks or plan yet.", width)]
+
+
+def task_lines(data, width):
+    return [row.text for row in task_rows(data, width)]
+
+
+class Pointer:
+    def __init__(self):
+        self.pressed = None
+
+    def click(self, mouse, frame, rows):
+        row = mouse.y - 2  # The title occupies terminal row 1.
+        action = None
+        if 0 <= row < len(rows):
+            action = next((target for first, last, target in rows[row].hits if first <= mouse.x <= last), None)
+        if mouse.kind == "press":
+            self.pressed = (frame, action) if action else None
+            return None
+        pressed, self.pressed = self.pressed, None
+        if mouse.kind == "release" and pressed == (frame, action):
+            return action
+        return None
 
 
 def demo():
@@ -232,7 +330,7 @@ def demo():
             {"title": "Field guide", "detail": "How should the guide group trail notes?",
              "choices": [("By distance", "List routes from the shortest to the longest."),
                          ("By terrain", "Group routes with similar ground conditions.")],
-             "status": "open"},
+             "status": "open", "draft": ("0" * 24, "How should the guide group trail notes?")},
             {"title": "Map labels", "detail": "Include elevation markers?",
              "choices": [("Include markers", ""), ("Use plain labels", "")], "status": "done"},
         ],
@@ -245,83 +343,86 @@ def demo():
     print("\n".join(["My tasks", "", *task_lines(data, 42), "", "F8 Focus · F9 Toggle · j/k/↑↓ Scroll · Esc Codex"]))
 
 
+_ACCENT = (37, 43, 44, 45, 44, 43)
+_FRAME_SECONDS = 0.18
+
+
 def run(tmux):
-    reader, screen, keys = Reader(), Screen(), Keys()
+    reader, screen, keys, pointer = Reader(), Screen(), Keys(), Pointer()
     offset = 0
-    thread, data = "", {}
-    body = []
-    active = False
-    relayout = redraw = True
+    main, thread, data, feedback = "", "", {}, ""
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
+    next_poll = 0
     motion = os.environ.get("CODEX_DECK_MOTION") != "0"
-    next_poll = next_motion = 0
-    phase = 0
     try:
         tty.setraw(fd)
-        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h")
+        sys.stdout.write("\x1b[?1049h\x1b[?25l\x1b[?7l\x1b[?2004h\x1b[?1002h\x1b[?1006h")
         sys.stdout.flush()
         while True:
             tick = time.monotonic()
             if tick >= next_poll:
-                main = tmux.main_pane()
-                title = tmux.pane_title(main)
+                current_main = tmux.main_pane()
+                title = tmux.pane_title(current_main)
                 current, snapshot = reader.snapshot(title)
-                if title and tmux.pane_title(main) != title:
+                if title and tmux.pane_title(current_main) != title:
                     reader.snapshot("")
                     current, snapshot = "", {}
-                if current != thread:
-                    offset = 0
-                if current != thread or snapshot != data:
-                    thread, data = current, snapshot
-                    active = any(step["status"] == "in_progress" for step in data.get("plan", ()))
-                    relayout = True
+                if (current_main, current) != (main, thread):
+                    offset, feedback, pointer.pressed = 0, "", None
+                main, thread, data = current_main, current, snapshot
                 next_poll = time.monotonic() + 0.5
             size = os.get_terminal_size(sys.stdout.fileno())
             width, height = max(1, size.columns), max(1, size.lines)
             capacity = max(0, height - 2)
-            if relayout or width != screen.size[0]:
-                body = task_lines(data, width) if thread else wrap("Waiting for the current thread.", width)
-                relayout = False
-                redraw = True
-            update = ""
-            if redraw or screen.size != (width, height):
-                offset = max(0, min(offset, len(body) - capacity))
-                visible = body[offset:offset + capacity]
-                visible += [""] * (capacity - len(visible))
-                hint = clip("↑↓ j/k Scroll · Esc Codex · F9 Hide", width)
-                lines = [clip("My tasks", width), *visible, hint]
-                update = screen.draw(lines, width, height)
-                redraw = False
-            tick = time.monotonic()
-            due = motion and tick >= next_motion
-            if due:
-                phase = int(tick / _MOTION_INTERVAL)
-                next_motion = tick + _MOTION_INTERVAL
-            if motion and (due or update):
-                update += screen.animate(phase * (2 if active else 1))
-            if update:
+            body = task_rows(data, width) if thread else [Row(line) for line in wrap("Waiting for the current thread.", width)]
+            offset = max(0, min(offset, len(body) - capacity))
+            visible = body[offset:offset + capacity]
+            frame = (main, thread, size, offset)
+            heading = clip("▌ My tasks", width)
+            step = int(tick / _FRAME_SECONDS)
+            color = _ACCENT[step % len(_ACCENT)] if motion else _ACCENT[0]
+            heading = f"\x1b[38;5;{color}m{heading[:1]}\x1b[0m{heading[1:]}"
+            hint = clip(feedback or "↑↓ Scroll · Esc Codex · F9 Hide", width)
+            lines = [heading, *(row.text for row in visible), *([""] * (capacity - len(visible))), hint]
+            if update := screen.draw(lines, width, height):
                 sys.stdout.write(update)
                 sys.stdout.flush()
-            wake = min(next_poll, time.monotonic() + 0.2)
-            if motion and width >= 3:
-                wake = min(wake, next_motion)
-            if keys.pending and not keys.pasting:
+            wake = min(next_poll, (step + 1) * _FRAME_SECONDS) if motion else next_poll
+            if keys.deadline is not None:
                 wake = min(wake, keys.deadline)
             ready, _, _ = select.select([fd], [], [], max(0, wake - time.monotonic()))
             incoming = os.read(fd, 4096) if ready else b""
             if ready and not incoming:
                 break
             for key in keys.feed(incoming, time.monotonic()):
+                if isinstance(key, Mouse):
+                    if key.kind == "cancel" or os.get_terminal_size(sys.stdout.fileno()) != size:
+                        pointer.pressed = None
+                        continue
+                    if not (1 <= key.x <= width and 1 <= key.y <= height) or offset != frame[-1]:
+                        pointer.pressed = None
+                        continue
+                    if key.kind in {"press", "release"}:
+                        target = pointer.click(key, frame, visible)
+                        if target:
+                            staged, feedback = stage(tmux, reader, main, thread, *target)
+                            next_poll = 0
+                            if staged:
+                                tmux.focus_main(main)
+                            break
+                        continue
+                    key = "up" if key.kind == "wheelup" else "down"
+                pointer.pressed = None
                 if key == "escape":
                     tmux.focus_main()
                 else:
+                    feedback = ""
                     page = max(1, capacity - 1)
                     offset += {"up": -1, "down": 1, "pageup": -page, "pagedown": page}[key]
-                    redraw = True
     except (KeyboardInterrupt, BrokenPipeError):
         pass
     finally:
         termios.tcsetattr(fd, termios.TCSANOW, saved)
-        sys.stdout.write("\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l")
+        sys.stdout.write("\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[?7h\x1b[?25h\x1b[?1049l")
         sys.stdout.flush()

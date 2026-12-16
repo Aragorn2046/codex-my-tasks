@@ -1,6 +1,6 @@
 {
   "name": "codex-my-tasks",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A Codex CLI task sidebar with pending questions, numbered choices and plan progress.",
   "author": {
     "name": "Aragorn2046"

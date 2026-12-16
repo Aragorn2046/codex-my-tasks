@@ -29,36 +29,23 @@ Plan checklist
 F8 Focus · F9 Toggle · j/k/↑↓ Scroll · Esc Codex
 ```
 
-## Try it locally
+## Install the terminal tool
 
-Use macOS or Linux with Python 3.11+, a recent tmux and an installed, signed-in Codex CLI. Run the demo before starting a live session. It uses fictional data.
-
-```sh
-git clone https://github.com/Aragorn2046/codex-my-tasks.git
-cd codex-my-tasks
-python3 -m codex_my_tasks --demo
-```
-
-## Install and launch
-
-From the repository directory, install the command with [pipx](https://pipx.pypa.io/).
+Use Python 3.11 or later, modern tmux and a signed-in Codex CLI on macOS or Linux. Install with [pipx](https://pipx.pypa.io/) from the tagged source.
 
 ```sh
-pipx install .
+pipx install git+https://github.com/Aragorn2046/codex-my-tasks.git@v0.2.0
+codex-my-tasks --demo
 codex-my-tasks
 ```
 
-Run `codex-my-tasks resume` to return to a conversation. Use `--help` for the available options. Start with a wide terminal and use one companion at a time.
+The offline demo uses fictional data. To resume an existing conversation, run `codex-my-tasks resume`. Use one companion at a time.
 
-F8 focuses the task panel. Scroll with the arrow keys. F9 toggles the panel. Esc returns to the composer. Only structured questions and plan events appear automatically.
-
-## Motion
-
-The live terminal animates its highlights. To reduce motion, set `CODEX_DECK_MOTION=0` before launch. The offline demo stays still so you can inspect the layout.
+Click a choice to prepare a draft in Codex. Review the draft and press Enter yourself. If the prompt is busy or occupied, use native Codex controls. F8 focuses the task panel, F9 toggles it and Esc returns to Codex.
 
 ## Optional Codex skill
 
-The GitHub marketplace includes a companion skill for use inside a chat. Installing the skill leaves your terminal layout unchanged. Start the live panel with `codex-my-tasks`.
+This companion skill works inside chat. Start the terminal command above for the live interface.
 
 ```sh
 codex plugin marketplace add Aragorn2046/codex-flightdeck
@@ -67,21 +54,20 @@ codex plugin add codex-my-tasks@codex-terminal-tools
 
 In a new conversation, try `$decision-list`. List unresolved decisions and separate them from agent work when the user asks what needs their input.
 
-## Data and limits
+## Privacy and compatibility
 
-The companion runs locally. It reads the active session and displays data in your terminal. Anyone who can see that terminal may see conversation content. Use care with screen sharing. Your normal Codex account and network settings still apply.
+The panel reads local data for the current thread. Anyone who can see your screen may see conversation content. Your normal Codex account settings still apply. The tool adds no telemetry. Session records and terminal behavior can change between Codex releases. Some information appears only after the first turn.
 
-Codex can change its status format and session records between releases. If the panel has no data, check the terminal width and the active session. Launch `codex` directly to use the standard interface.
+Launch `codex` directly for the standard interface. Run `pipx uninstall codex-my-tasks` to remove the terminal command.
 
-## Development
+## Run from source
 
 ```sh
+git clone https://github.com/Aragorn2046/codex-my-tasks.git
+cd codex-my-tasks
 python3 -m unittest discover -s tests
+python3 -m codex_my_tasks --demo
 ```
-
-Remove the command with `pipx uninstall codex-my-tasks`.
-
-## Credits
 
 The interface takes inspiration from the Flightdeck, My Answers, Human in the Loop and Deck interfaces for Claude Code. The Codex implementation runs separately and needs no Claude installation.
 
@@ -91,5 +77,7 @@ The interface takes inspiration from the Flightdeck, My Answers, Human in the Lo
 - [Codex My Answers](https://github.com/Aragorn2046/codex-my-answers)
 - [Codex My Tasks](https://github.com/Aragorn2046/codex-my-tasks)
 - [Codex Usage Deck](https://github.com/Aragorn2046/codex-usage-deck)
+- [Codex Tabs](https://github.com/Aragorn2046/codex-tabs)
+- [Codex History](https://github.com/Aragorn2046/codex-history)
 
 Independent community software for Codex CLI. MIT licensed. See [LICENSE](LICENSE).

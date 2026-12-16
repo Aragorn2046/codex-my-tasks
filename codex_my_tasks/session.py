@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import errno
+import hashlib
 import json
 import os
 import re
@@ -61,6 +62,14 @@ _ASYNC = re.compile(
 )
 _ASYNC_REPLY_START = "<send_user_message_question_reply>"
 _ASYNC_REPLY_END = "</send_user_message_question_reply>"
+_DRAFT_MARKER = "Task reply to "
+_ACTIONS = {"answer": "Answer:", "done": "Mark this task done.", "reject": "Decline this task."}
+_COMMAND = re.compile(
+    r"(?:sudo|doas|sh|bash|zsh|fish|cmd|powershell|pwsh|python[23]?|node|npm|npx|"
+    r"pip[23]?|curl|wget|git|rm|cp|mv|chmod|chown|ssh|scp|rsync|kill|docker|kubectl|"
+    r"tmux|systemctl|apt|pacman|brew|exec|eval|source|export|cd|ls|cat|echo|pwd|whoami)"
+    r"(?:\s+\S|$)", re.I,
+)
 
 
 def _mapping(value):
@@ -245,6 +254,37 @@ def _identifier(value):
     return value if isinstance(value, str) and 0 < len(value) <= 1200 else ""
 
 
+def _draft_text(value, limit):
+    if (not isinstance(value, str) or not 1 <= len(value) <= limit
+            or not value[0].isalnum() or value.endswith(("...", "…"))
+            or unicodedata.normalize("NFKC", value) != value or _text(value, limit) != value
+            or re.search(r"\b(?:redacted|masked|withheld)\b| -{1,2}\w", value, re.I)
+            or _COMMAND.match(value)):
+        return ""
+    if all(char in " .,-_'’()?:–—+" or unicodedata.category(char)[0] in "LMN" for char in value):
+        return value
+    return ""
+
+
+def task_reply(task, action, option=None):
+    ref, question = task.get("draft") or ("", "")
+    if not re.fullmatch(r"[0-9a-f]{24}", ref) or not _draft_text(question, 240):
+        return ""
+    if action == "choose":
+        choices = task["choices"]
+        if type(option) is not int or not 0 <= option < len(choices):
+            return ""
+        label = _draft_text(choices[option][0], 150)
+        if not label:
+            return ""
+        suffix = f"Choose option {option + 1} ({label})."
+    else:
+        suffix = _ACTIONS.get(action) if option is None else None
+        if suffix is None:
+            return ""
+    return f"{_DRAFT_MARKER}{question} [task {ref}]: {suffix}"
+
+
 def _call_id(payload):
     return _identifier(payload.get("call_id") or payload.get("id"))
 
@@ -257,12 +297,16 @@ _REPLY_EVENTS = {
 
 
 class Tasks:
-    def __init__(self):
+    def __init__(self, thread=""):
+        self.thread = thread
         self.records = []
         self.plan = []
+        self.serial = 0
+        self.review = False
 
     def view(self):
-        return copy.deepcopy({"tasks": [record["row"] for record in self.records], "plan": self.plan})
+        return copy.deepcopy({"tasks": [record["row"] for record in self.records], "plan": self.plan,
+                              "review": self.review})
 
     def event(self, payload):
         kind = _status(payload.get("type"))
@@ -276,6 +320,10 @@ class Tasks:
             self.item(_mapping(payload.get("item")))
         elif kind == "user_message":
             self.user_reply(payload.get("message"))
+        elif kind in {"entered_review_mode", "review_started"}:
+            self.review = True
+        elif kind in {"exited_review_mode", "review_completed"}:
+            self.review = False
 
     def item(self, item):
         kind = _status(item.get("type"))
@@ -355,9 +403,11 @@ class Tasks:
                 if identifier and not task["id"]:
                     task["id"] = identifier
             else:
+                self.serial += 1
                 task = {
                     "id": identifier, "question": _identifier(raw),
-                    "title": _identifier(raw_title), "calls": set(),
+                    "title": _identifier(raw_title), "calls": set(), "serial": self.serial,
+                    "safe_options": True,
                     "row": {"title": title, "detail": detail if detail != title else "",
                             "choices": [], "status": "open"},
                 }
@@ -365,15 +415,29 @@ class Tasks:
                 del self.records[:-_HISTORY]
             if call:
                 task["calls"].add(call)
-            choices = []
-            for option in _array(values.get("options"))[:32]:
-                fields = _mapping(option)
-                label = _text(fields.get("label") or fields.get("title") or fields.get("text") or option, 150)
-                description = _text(fields.get("description"), 250)
-                if label:
-                    choices.append((label, description if description != label else ""))
-            if choices:
+            if "options" in values:
+                options = values["options"]
+                choices, seen = [], set()
+                valid = isinstance(options, list) and len(options) <= 32
+                for option in _array(options)[:32]:
+                    fields = _mapping(option)
+                    original = fields.get("label") or fields.get("title") or fields.get("text") or option
+                    label = _text(original, 150)
+                    description = _text(fields.get("description"), 250)
+                    unique = bool(label) and label.casefold() not in seen
+                    valid = valid and unique and bool(_draft_text(original, 150))
+                    if unique:
+                        choices.append((label, description if description != label else ""))
+                        seen.add(label.casefold())
                 task["row"]["choices"] = choices
+                task["safe_options"] = valid
+            question = _draft_text(raw, 240)
+            task["row"]["draft"] = None
+            if question and task["safe_options"]:
+                identity = (self.thread, task["serial"], task["id"], sorted(task["calls"]),
+                            question, task["row"]["choices"])
+                ref = hashlib.sha256(json.dumps(identity).encode("ascii")).hexdigest()[:24]
+                task["row"]["draft"] = (ref, question)
 
     def tool_reply(self, output, call):
         decoded = _decode(output)
@@ -410,6 +474,9 @@ class Tasks:
             return
         if _INTERNAL.search(raw):
             return
+        if message.startswith(_DRAFT_MARKER):
+            self.submitted_draft(message)
+            return
         wrapper = _ASYNC.match(raw)
         if wrapper:
             start = raw.find("{", wrapper.end())
@@ -427,6 +494,22 @@ class Tasks:
                 self.replies({"answers": answers})
         elif message.startswith("{"):
             self.replies(_mapping(_decode(message)))
+
+    def submitted_draft(self, message):
+        matches = []
+        for task in self.records:
+            row = task["row"]
+            if row["status"] != "open" or not row["draft"]:
+                continue
+            prefix = task_reply(row, "answer") + " "
+            if not message.startswith(prefix.rsplit("Answer: ", 1)[0]):
+                continue
+            replies = [task_reply(row, action) for action in ("done", "reject")]
+            replies.extend(task_reply(row, "choose", index) for index in range(len(row["choices"])))
+            if message in replies or (message.startswith(prefix) and message[len(prefix):].strip()):
+                matches.append(row)
+        if len(matches) == 1:
+            matches[0]["status"] = "done"
 
     def replies(self, payload, call=""):
         for key, value in _mapping(payload.get("answers")).items():
@@ -466,7 +549,7 @@ class Reader:
         self._reset_stream()
 
     def _reset_stream(self):
-        self.tasks = Tasks()
+        self.tasks = Tasks(self.binding[1] if self.binding else "")
         self.stamp = None
         self.offset = 0
         self.anchor = b""
@@ -516,7 +599,7 @@ class Reader:
                 entries.close()
         return match
 
-    def snapshot(self, title):
+    def snapshot(self, title, *, for_draft=False):
         """Return the verified thread and its current task view, or no binding."""
         pin = title_pin(title)
         try:
@@ -529,7 +612,8 @@ class Reader:
             if binding:
                 relative, thread = binding
                 self._tail(relative, thread)
-                if self.verified:
+                complete = self.stamp and self.offset == self.stamp[2] and not (self.partial or self.dropping)
+                if self.verified and (not for_draft or complete):
                     return thread, self.tasks.view()
         except (OSError, ValueError):
             self.lookup.clear()
