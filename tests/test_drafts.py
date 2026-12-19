@@ -1,10 +1,11 @@
 import copy
+import re
 import unittest
 from unittest.mock import Mock, patch
 
 from codex_my_tasks import draft
 from codex_my_tasks.session import Tasks, task_reply
-from codex_my_tasks.ui import Keys, Mouse, Pointer, task_lines, task_rows
+from codex_my_tasks.ui import Keys, Mouse, Pointer, cell_width, task_heading, task_lines, task_rows
 
 THREAD = "018cc251-f400-7000-8000-000000000001"
 QUESTION = {
@@ -26,6 +27,34 @@ def make_tasks(question=QUESTION):
 
 
 class TaskActionsTests(unittest.TestCase):
+    def test_status_colors_preserve_dimensions_and_action_targets(self):
+        data = make_tasks().view()
+        data["tasks"].append({**data["tasks"][0], "status": "done"})
+        data["plan"] = [
+            {"step": "Check the 🗺️ map", "status": "completed"},
+            {"step": "Compare 山 trails", "status": "in_progress"},
+            {"step": "Record distances", "status": "pending"},
+        ]
+        style = re.compile(r"\x1b\[[0-9;]*m")
+        for width in (1, 9, 38):
+            with self.subTest(width=width):
+                plain = task_rows(data, width)
+                styled = task_rows(data, width, styled=True)
+                self.assertEqual([row.text for row in plain], [style.sub("", row.text) for row in styled])
+                self.assertEqual([row.hits for row in plain], [row.hits for row in styled])
+                self.assertTrue(all(cell_width(row.text) <= width for row in plain))
+                self.assertEqual(style.sub("", task_heading(data, width, 43)), task_heading(data, width))
+                self.assertLessEqual(cell_width(task_heading(data, width)), width)
+        self.assertEqual(task_heading(data, 38), "▌ My tasks · 1 pending")
+        self.assertIn("\x1b[38;5;221m · 1 pending", task_heading(data, 38, 43))
+        self.assertIn("\x1b[38;5;221m · 1 pending", task_heading(data, 38, 45))
+        frame = "\n".join(row.text for row in styled)
+        self.assertIn("\x1b[4;38;5;221mPending (1)", frame)
+        self.assertIn("\x1b[4;38;5;114mDone (1)", frame)
+        self.assertIn("\x1b[38;5;114m[x]\x1b[0m Check the 🗺️ map", frame)
+        self.assertIn("\x1b[38;5;81m[~]", frame)
+        self.assertIn("\x1b[38;5;221m[ ]", frame)
+
     def test_choice_display_and_pointer_require_same_target_and_frame(self):
         data = make_tasks().view()
         rows = task_rows(data, 38)

@@ -253,14 +253,21 @@ class Row(NamedTuple):
     hits: tuple = ()
 
 
-def task_rows(data, width):
+def section_row(label, width, color, styled):
+    label = clip(label, width)
+    if styled:
+        label = f"\x1b[4;38;5;{color}m{label}\x1b[0m"
+    return Row(label)
+
+
+def task_rows(data, width, *, styled=False):
     lines = []
-    for status, heading in (("open", "Pending"), ("done", "Done")):
+    for status, heading, color in (("open", "Pending", 221), ("done", "Done", 114)):
         group = [(index, task) for index, task in enumerate(data.get("tasks", ()))
                  if task["status"] == status]
         if not group:
             continue
-        lines.append(Row(clip(f"{heading} ({len(group)})", width)))
+        lines.append(section_row(f"{heading} ({len(group)})", width, color, styled))
         for index, task in group:
             interactive = status == "open" and not data.get("review") and task.get("draft")
             lines.extend(Row(line) for line in wrap(" " + _text(task["title"]), width))
@@ -293,11 +300,15 @@ def task_rows(data, width):
                 lines.extend(Row(line) for line in wrap(" Esc · Reply in native Codex", width))
             lines.append(Row(""))
     if plan := data.get("plan"):
-        lines.append(Row(clip("Plan checklist", width)))
+        lines.append(section_row("Plan checklist", width, 81, styled))
         for row in plan:
-            mark = {"completed": "[x]", "in_progress": "[~]", "pending": "[ ]"}[row["status"]]
+            mark, color = {"completed": ("[x]", 114), "in_progress": ("[~]", 81),
+                           "pending": ("[ ]", 221)}[row["status"]]
             steps = wrap(_text(row["step"]), max(1, width - 4))
-            lines.append(Row(clip(mark + " " + steps[0], width)))
+            line = clip(mark + " " + steps[0], width)
+            if styled:
+                line = f"\x1b[38;5;{color}m{line[:len(mark)]}\x1b[0m{line[len(mark):]}"
+            lines.append(Row(line))
             lines.extend(Row(clip("    " + step, width)) for step in steps[1:])
     return lines or [Row(line) for line in wrap("No tasks or plan yet.", width)]
 
@@ -340,11 +351,25 @@ def demo():
             {"step": "Check the map legend", "status": "pending"},
         ],
     }
-    print("\n".join(["My tasks", "", *task_lines(data, 42), "", "F8 Focus · F9 Toggle · j/k/↑↓ Scroll · Esc Codex"]))
+    print("\n".join([task_heading(data, 42), "", *task_lines(data, 42), "",
+                     "F8 Focus · F9 Toggle · j/k/↑↓ Scroll · Esc Codex"]))
 
 
 _ACCENT = (37, 43, 44, 45, 44, 43)
 _FRAME_SECONDS = 0.18
+
+
+def task_heading(data, width, color=None):
+    title = clip("▌ My tasks", width)
+    if color is not None:
+        heading = f"\x1b[38;5;{color}m{title[:1]}\x1b[0m{title[1:]}"
+    else:
+        heading = title
+    pending = sum(task["status"] == "open" for task in data.get("tasks", ()))
+    counter = f" · {pending} pending"
+    if pending and cell_width(title + counter) <= width:
+        heading += f"\x1b[38;5;221m{counter}\x1b[0m" if color is not None else counter
+    return heading
 
 
 def run(tmux):
@@ -375,14 +400,14 @@ def run(tmux):
             size = os.get_terminal_size(sys.stdout.fileno())
             width, height = max(1, size.columns), max(1, size.lines)
             capacity = max(0, height - 2)
-            body = task_rows(data, width) if thread else [Row(line) for line in wrap("Waiting for the current thread.", width)]
+            body = (task_rows(data, width, styled=True) if thread else
+                    [Row(line) for line in wrap("Waiting for the current thread.", width)])
             offset = max(0, min(offset, len(body) - capacity))
             visible = body[offset:offset + capacity]
             frame = (main, thread, size, offset)
-            heading = clip("▌ My tasks", width)
             step = int(tick / _FRAME_SECONDS)
             color = _ACCENT[step % len(_ACCENT)] if motion else _ACCENT[0]
-            heading = f"\x1b[38;5;{color}m{heading[:1]}\x1b[0m{heading[1:]}"
+            heading = task_heading(data, width, color)
             hint = clip(feedback or "↑↓ Scroll · Esc Codex · F9 Hide", width)
             lines = [heading, *(row.text for row in visible), *([""] * (capacity - len(visible))), hint]
             if update := screen.draw(lines, width, height):

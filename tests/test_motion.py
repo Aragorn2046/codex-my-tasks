@@ -78,8 +78,10 @@ class MotionTests(unittest.TestCase):
                 writes, focus, polls = self.simulate(enabled, 40, 5, data, inputs)
                 self.assertEqual(polls, [(0, "pane"), (0.5, "pane"), (1, "pane")])
                 self.assertEqual(focus, [0.3125 + 0.045])
-                scroll = [ROW.findall(output) for when, output in writes if when == 0.0625]
-                self.assertEqual(ROW.findall(writes[1][1])[1:4],
+                scroll = [[(row, STYLE.sub("", line)) for row, line in ROW.findall(output)]
+                          for when, output in writes if when == 0.0625]
+                initial = [(row, STYLE.sub("", line)) for row, line in ROW.findall(writes[1][1])]
+                self.assertEqual(initial[1:4],
                                  [("2", "Plan checklist"), ("3", "[ ] First"), ("4", "[ ] Second")])
                 self.assertEqual(scroll, [[("2", "[ ] First"), ("3", "[ ] Second"), ("4", "[ ] Third")]])
                 updates = [(when, ROW.findall(output)) for when, output in writes

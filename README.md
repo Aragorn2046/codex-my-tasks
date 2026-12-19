@@ -5,7 +5,7 @@ A Codex CLI task sidebar with pending questions, numbered choices and plan progr
 Keep your decisions separate from the work Codex is doing. Read pending questions and choices beside the prompt, then answer in Codex.
 
 ```text
-My tasks
+▌ My tasks · 1 pending
 
 Pending (1)
  Field guide
@@ -14,6 +14,7 @@ Pending (1)
      shortest to the longest.
   2. By terrain — Group routes with
      similar ground conditions.
+ [Reply] [Done] [Reject]
 
 Done (1)
  Map labels
@@ -29,12 +30,14 @@ Plan checklist
 F8 Focus · F9 Toggle · j/k/↑↓ Scroll · Esc Codex
 ```
 
+My Tasks uses color to distinguish pending decisions from completed ones. The checklist keeps the current step visible.
+
 ## Install the terminal tool
 
 Use Python 3.11 or later, modern tmux and a signed-in Codex CLI on macOS or Linux. Install with [pipx](https://pipx.pypa.io/) from the tagged source.
 
 ```sh
-pipx install git+https://github.com/Aragorn2046/codex-my-tasks.git@v0.2.0
+pipx install git+https://github.com/Aragorn2046/codex-my-tasks.git@v0.3.0
 codex-my-tasks --demo
 codex-my-tasks
 ```

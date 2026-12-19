@@ -1,7 +1,7 @@
 {
   "name": "codex-my-tasks",
-  "version": "0.2.0",
-  "description": "A Codex CLI task sidebar with pending questions, numbered choices and plan progress.",
+  "version": "0.3.0",
+  "description": "Find open decisions and separate them from work already underway. The interactive task panel installs separately.",
   "author": {
     "name": "Aragorn2046"
   },
@@ -10,7 +10,7 @@
   "skills": "./skills/",
   "interface": {
     "displayName": "Codex My Tasks",
-    "shortDescription": "A Codex CLI task sidebar with pending questions, numbered choices and plan progress.",
+    "shortDescription": "Find open decisions and separate them from work already underway. The interactive task panel installs separately.",
     "category": "Productivity"
   }
 }
